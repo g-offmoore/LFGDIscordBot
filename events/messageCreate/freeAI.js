@@ -120,15 +120,16 @@ function askQuestion(question) {
 module.exports = async (message, client) => {
 	const startTime = Date.now();
 	let typingInterval; // declare here so we can clear in catch/finally
+	let handled = false;
 
 	try {
-		logger.info('message location: ' + message.channel.id);
-
 		if (message.author.bot || message.content === '') return;
 		if (
 			message.channel.id !== process.env.MainChannel &&
 			!message.mentions.users.has(client.user.id)
 		) return;
+
+		logger.info('message location: ' + message.channel.id);
 
 		const discordThreadId = message.channel.id;
 		const {
@@ -138,6 +139,10 @@ module.exports = async (message, client) => {
 			isShopChannel,
 			isWelcome,
 		} = generateWebhookURL(discordThreadId);
+
+		// Mentioned in a channel with no AI webhook configured: nothing to reply with.
+		if (!webhookId || !webhookToken) return;
+		handled = true;
 
 		const webhookClient = new WebhookClient({ id: webhookId, token: webhookToken });
 		const question = message.content.toLowerCase();
@@ -225,6 +230,6 @@ module.exports = async (message, client) => {
 	}
 	finally {
 		if (typingInterval) clearInterval(typingInterval);
-		logResponseTime(startTime, Date.now());
+		if (handled) logResponseTime(startTime, Date.now());
 	}
 };

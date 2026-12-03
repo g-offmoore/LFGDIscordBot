@@ -104,7 +104,7 @@ rules:
     reason: "Scam emotional appeal"
 
   - id: scam_no_catch
-    pattern: "no catch"
+    pattern: "no catch(?! except).*(free|prize|reward|gift card|crypto|bitcoin|nitro|cash|money|giveaway)"
     action: flag_and_hide
     reason: "Too good to be true"
 

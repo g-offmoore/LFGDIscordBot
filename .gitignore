@@ -7,3 +7,11 @@ credentials.json
 output.csv
 .env.local
 .credentials.json
+token.json
+
+# runtime logs / server-only artifacts
+*.log
+LFGBOT
+last-good-commit.txt
+bfg-*.jar
+..bfg-report/
