@@ -44,6 +44,14 @@ let vibeBuffer, hammerBuffer;
 try { vibeBuffer  = fs.readFileSync(VIBE_AVATAR_PATH);   } catch {}
 try { hammerBuffer = fs.readFileSync(HAMMER_AVATAR_PATH); } catch {}
 
+// Was the flagged message deleted by the scanner? Mirrors the scanner's rule:
+// any primary flag_and_hide match hides it.
+function wasHidden(flag) {
+  const priorities = flag.priorities || [];
+  const actions = flag.actions || [];
+  return priorities.some((p, i) => p === 'primary' && actions[i] === 'flag_and_hide');
+}
+
 async function saveFlag(messageId, flag) {
   // KEEPTTL so updates don't strip the 7-day expiry set by the scanner.
   await redis.set(`flag:${messageId}`, JSON.stringify(flag), { expiration: 'KEEPTTL' });
@@ -94,6 +102,12 @@ async function handleButton(client, interaction, action, messageId) {
 
   let flag = await redis.get(`flag:${messageId}`);
   flag = flag ? JSON.parse(flag) : null;
+
+  // Map buttons on alerts posted by older versions onto the current flow:
+  // "False Positive" on a hidden message means approve & repost, and
+  // "Approve & Repost" on a still-visible message would only duplicate it.
+  if (action === 'allow') action = 'approveRepost';
+  if (action === 'approveRepost' && flag && !wasHidden(flag)) action = 'approve';
 
   // Approve & Repost must answer with a modal, so it cannot be deferred.
   if (action === 'approveRepost') {
@@ -197,18 +211,6 @@ async function handleButton(client, interaction, action, messageId) {
       }
       status = 'banned';
       line = statusLine(STATUS_LABELS.banned, mod.id, now);
-      break;
-    }
-    case 'allow': {
-      // The original message was already deleted and can't be restored, so
-      // this only records that the rule misfired.
-      await interaction.followUp({
-        content: '✅ Marked as a false positive. The original message stays deleted; use **Approve & Repost** if it should be visible again.',
-        flags: EPHEMERAL,
-      });
-      if (flag) flag.status = 'false_positive';
-      status = 'false_positive';
-      line = statusLine(STATUS_LABELS.false_positive, mod.id, now);
       break;
     }
     case 'approve': {

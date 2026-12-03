@@ -214,13 +214,13 @@ module.exports = async function handleMessageModeration(client, message) {
     row.addComponents(new ButtonBuilder().setCustomId(`warn_${message.id}`).setLabel('⚠️ Warn').setStyle(ButtonStyle.Primary));
     row.addComponents(new ButtonBuilder().setCustomId(`ban_${message.id}`).setLabel('🔨 Ban').setStyle(ButtonStyle.Danger));
     if (deleteMessage) {
-      // Message is already deleted and can't be restored: this only records a misfire.
-      row.addComponents(new ButtonBuilder().setCustomId(`allow_${message.id}`).setLabel('✅ False Positive').setStyle(ButtonStyle.Success));
-      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('Approve & Repost').setStyle(ButtonStyle.Secondary));
+      // Hidden (deleted) message: approving means putting it back, so the
+      // only approve option is to repost it.
+      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('✅ Approve & Repost').setStyle(ButtonStyle.Success));
     } else {
+      // Message is still visible: no repost (it would duplicate the original).
       row.addComponents(new ButtonBuilder().setCustomId(`delete_${message.id}`).setLabel('🗑️ Delete').setStyle(ButtonStyle.Danger));
-      row.addComponents(new ButtonBuilder().setCustomId(`approve_${message.id}`).setLabel('Approve').setStyle(ButtonStyle.Success));
-      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('Approve & Repost').setStyle(ButtonStyle.Secondary));
+      row.addComponents(new ButtonBuilder().setCustomId(`approve_${message.id}`).setLabel('✅ Approve').setStyle(ButtonStyle.Success));
     }
 
     const alert = await hook.send({ embeds: [embed], components: [row] });
