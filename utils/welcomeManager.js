@@ -10,9 +10,10 @@ const AI_ENDPOINT        = process.env.AI_WELCOME_ENDPOINT || 'http://localhost:
 const AI_MODEL           = process.env.testwelcomeModel;
 const WEBHOOK_ID         = process.env.webhookId_7;
 const WEBHOOK_TOKEN      = process.env.webhookToken_7;
-// Allow setting a custom timeout via env (ms). Default 90s: if the model can't
+// Allow setting a custom timeout via env (ms). Default 120s: a cold load of the
+// lucky model takes ~55s on this GPU (measured 2026-12-03). If the model can't
 // answer by then, post the fallback promptly instead of making the member wait.
-const WELCOME_TIMEOUT_MS = parseInt(process.env.WELCOME_TIMEOUT_MS, 10) || 90000;
+const WELCOME_TIMEOUT_MS = parseInt(process.env.WELCOME_TIMEOUT_MS, 10) || 120000;
 const MAX_GREETING_LENGTH = 1000;
 
 if (!AI_MODEL) {
