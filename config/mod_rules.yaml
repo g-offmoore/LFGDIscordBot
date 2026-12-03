@@ -126,9 +126,9 @@ rules:
     reason: "Reward scam"
 
   - id: scam_easy_money
-    pattern: "easy money"
+    pattern: '(?=[\s\S]*\beasy\s+money\b)(?=[\s\S]*(?:dm\s*me|pm\s*me|inbox\s*me|message\s*me|text\s*me|hit\s*me\s*up|\bhmu\b|telegram|whats\s*app|t\.me/|wa\.me/|cash\s*app|venmo|zelle|paypal|crypto|bitcoin|\bbtc\b|usdt|forex|invest(?:ment|ing|or)?s?|profits?\b|\$\s?\d{2,}|per\s+(?:day|week|hour)|click\s+(?:here|the\s+link|below)|https?://|discord\.gg/))[\s\S]*'
     action: flag_and_hide
-    reason: "Easy money scam"
+    reason: "Easy money scam (paired with call-to-action)"
 
   - id: scam_cash_giveaway
     pattern: "cash giveaway"
@@ -151,9 +151,9 @@ rules:
     reason: "Crypto scam"
 
   - id: scam_make_money
-    pattern: "make money fast"
+    pattern: '(?=[\s\S]*\bmake\s+money\s+fast\b)(?=[\s\S]*(?:dm\s*me|pm\s*me|inbox\s*me|message\s*me|text\s*me|hit\s*me\s*up|\bhmu\b|telegram|whats\s*app|t\.me/|wa\.me/|cash\s*app|venmo|zelle|paypal|crypto|bitcoin|\bbtc\b|usdt|forex|invest(?:ment|ing|or)?s?|profits?\b|\$\s?\d{2,}|per\s+(?:day|week|hour)|click\s+(?:here|the\s+link|below)|https?://|discord\.gg/))[\s\S]*'
     action: flag_and_hide
-    reason: "Fast money scam"
+    reason: "Fast money scam (paired with call-to-action)"
 
   - id: scam_quick_payout
     pattern: "quick payout"
@@ -197,9 +197,9 @@ rules:
 
   # 🧠 Social Engineering / Urgency
   - id: scam_act_fast
-    pattern: "act fast"
+    pattern: '(?=[\s\S]*\bact\s+fast\b)(?=[\s\S]*(?:dm\s*me|pm\s*me|inbox\s*me|message\s*me|text\s*me|hit\s*me\s*up|\bhmu\b|telegram|whats\s*app|t\.me/|wa\.me/|cash\s*app|venmo|zelle|paypal|crypto|bitcoin|\bbtc\b|usdt|forex|invest(?:ment|ing|or)?s?|profits?\b|\$\s?\d{2,}|per\s+(?:day|week|hour)|click\s+(?:here|the\s+link|below)|https?://|discord\.gg/))[\s\S]*'
     action: flag_and_hide
-    reason: "Urgency pressure"
+    reason: "Urgency pressure (paired with call-to-action)"
 
   - id: scam_limited_time
     pattern: "limited time only"
@@ -268,9 +268,9 @@ rules:
     reason: "Suspicious prompt"
 
   - id: scam_link_in_bio
-    pattern: "link in bio"
+    pattern: '(?=[\s\S]*\blink\s+in\s+(?:my\s+)?bio\b)(?=[\s\S]*(?:dm\s*me|pm\s*me|message\s*me|telegram|whats\s*app|only\s*fans|onlyfans|nsfw|18\+|🔞|leaks?\b|nudes?\b|spicy|crypto|bitcoin|invest|forex|giveaway|nitro|free\s+(?:money|nitro|gift|cash|robux)))[\s\S]*'
     action: flag_and_hide
-    reason: "Suspicious bio link"
+    reason: "Suspicious bio link (paired with adult/crypto/giveaway bait)"
 
   - id: scam_click_invite
     pattern: "click the invite"

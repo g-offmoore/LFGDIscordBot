@@ -192,7 +192,11 @@ module.exports = async (message, client) => {
 		const response = await axios.post(
 			process.env.AI_ENDPOINT_URL || 'http://localhost:11434/api/chat',
 			data,
-			{ headers: { 'Content-Type': 'application/json' } },
+			{
+				headers: { 'Content-Type': 'application/json' },
+				// Without a timeout a stuck model leaves the request (and typing indicator) hanging forever.
+				timeout: parseInt(process.env.AI_TIMEOUT_MS, 10) || 120000,
+			},
 		);
 
 		clearInterval(typingInterval);

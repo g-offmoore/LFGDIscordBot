@@ -1,20 +1,52 @@
 // moderation/moderationActions.js
-const { EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder } = require('discord.js');
+const {
+  EmbedBuilder, ModalBuilder, TextInputBuilder, TextInputStyle, ActionRowBuilder, MessageFlags,
+} = require('discord.js');
 const path = require('node:path');
 const fs   = require('fs');
 
 const redis = require('../utils/redis');
 const getOrCreateWebhook = require('../utils/webhooks');
+const { withStatus, statusLine } = require('./alertStatus');
 
 const LOG_CHANNEL_ID     = process.env.LOG_CHANNEL_ID || '983865514751320124';
 const WEBHOOK_NAME       = 'ModBot';
 const VIBE_AVATAR_PATH   = path.join(__dirname, '../assets/modbot_vibe.png');
 const HAMMER_AVATAR_PATH = path.join(__dirname, '../assets/modbot_hammer.png');
+const EPHEMERAL          = MessageFlags.Ephemeral;
+
+// Only these custom IDs belong to moderation; everything else (suggestions,
+// recaps, …) is left for its own handler.
+const MOD_BUTTON_RE = /^(warn|ban|allow|approve|approveRepost|delete)_(\d+)$/;
+const MOD_MODAL_RE  = /^repostModal_(\d+)$/;
+
+// Human-readable labels, used for the log channel and the alert's Status line.
+const ACTION_LABELS = {
+  warn:          'WARN',
+  ban:           'BAN',
+  allow:         'FALSE POSITIVE',
+  approve:       'APPROVE',
+  approveRepost: 'APPROVE & REPOST',
+  delete:        'DELETE',
+};
+const STATUS_LABELS = {
+  approved:        '✅ Approved',
+  false_positive:  '✅ Marked false positive (original stays deleted)',
+  deleted:         '🗑️ Deleted',
+  banned:          '🔨 Banned',
+  auto_banned:     '🔨 Auto-banned',
+  auto_ban_failed: '⚠️ Auto-ban failed',
+};
 
 // preload avatar buffers
 let vibeBuffer, hammerBuffer;
 try { vibeBuffer  = fs.readFileSync(VIBE_AVATAR_PATH);   } catch {}
 try { hammerBuffer = fs.readFileSync(HAMMER_AVATAR_PATH); } catch {}
+
+async function saveFlag(messageId, flag) {
+  // KEEPTTL so updates don't strip the 7-day expiry set by the scanner.
+  await redis.set(`flag:${messageId}`, JSON.stringify(flag), { expiration: 'KEEPTTL' });
+}
 
 async function logAction(client, action, userField, mod, channelField, reason, content, embedFooter) {
   const logChannel = await client.channels.fetch(LOG_CHANNEL_ID).catch(() => null);
@@ -35,186 +67,265 @@ async function logAction(client, action, userField, mod, channelField, reason, c
     .setTitle('📝 Moderation Action')
     .setColor(action === 'ban' ? 0xff0000 : action === 'warn' ? 0xffa500 : 0x00ff00)
     .addFields(
-      { name: 'Action',       value: action.toUpperCase(),             inline: true },
-      { name: 'User',         value: userField,                       inline: true },
-      { name: 'Moderator',    value: `${mod.tag} (<@${mod.id}>)`,     inline: true },
-      { name: 'Channel',      value: channelField,                    inline: false },
-      { name: 'Reason',       value: reason,                          inline: false },
-      { name: 'Original Msg', value: content?.slice(0, 1000) || '',   inline: false }
+      { name: 'Action',       value: ACTION_LABELS[action] || action.toUpperCase(), inline: true },
+      { name: 'User',         value: userField || '(unknown)',          inline: true },
+      { name: 'Moderator',    value: `${mod.tag} (<@${mod.id}>)`,       inline: true },
+      { name: 'Channel',      value: channelField || '(unknown)',       inline: false },
+      { name: 'Reason',       value: reason || '(none)',                inline: false },
+      { name: 'Original Msg', value: content?.slice(0, 1000) || '(none)', inline: false }
     )
     .setFooter({ text: embedFooter || 'N/A' })
     .setTimestamp();
   await hook.send({ embeds: [logEmbed] }).catch(console.error);
 }
 
+// Edit the alert the button lives on. Final outcomes remove the buttons so
+// nobody thinks the flag still needs attention.
+async function updateAlert(interaction, embedData, line, { final = true, status } = {}) {
+  const embed = withStatus(embedData, line, { final, status });
+  const payload = { embeds: [embed] };
+  if (final) payload.components = [];
+  await interaction.editReply(payload).catch(err => console.error('Failed to update mod alert:', err));
+}
+
+async function handleButton(client, interaction, action, messageId) {
+  const mod = interaction.user;
+
+  let flag = await redis.get(`flag:${messageId}`);
+  flag = flag ? JSON.parse(flag) : null;
+
+  // Approve & Repost must answer with a modal, so it cannot be deferred.
+  if (action === 'approveRepost') {
+    if (flag && flag.status !== 'pending') {
+      await interaction.reply({ content: 'This flag has already been handled.', flags: EPHEMERAL });
+      return;
+    }
+    const modal = new ModalBuilder()
+      .setCustomId(`repostModal_${messageId}`)
+      .setTitle('Approve & Repost');
+    const note = new TextInputBuilder()
+      .setCustomId('note')
+      .setLabel('Moderator note (optional)')
+      .setStyle(TextInputStyle.Paragraph)
+      .setRequired(false)
+      .setMaxLength(500);
+    modal.addComponents(new ActionRowBuilder().addComponents(note));
+    await interaction.showModal(modal);
+    return;
+  }
+
+  // Acknowledge within Discord's 3s window; the alert is edited afterwards.
+  await interaction.deferUpdate();
+
+  const embedData = interaction.message.embeds[0] || {};
+  const field = name => embedData.fields?.find(f => f.name === name)?.value || '';
+  const userField    = field('User');
+  const channelField = field('Channel');
+  const reason       = field('Reason(s)') || field('Reason');
+  const content      = field('Content');
+  const userId = /<@(\d+)>/.exec(userField)?.[1] || flag?.authorId || null;
+
+  if (flag && flag.status !== 'pending' && action !== 'warn' && action !== 'ban') {
+    await interaction.followUp({ content: 'This flag has already been handled.', flags: EPHEMERAL });
+    const label = STATUS_LABELS[flag.status] || `Handled (${flag.status})`;
+    await updateAlert(interaction, embedData, statusLine(label, flag.handledBy, flag.handledAt), { status: flag.status });
+    return;
+  }
+
+  const now = Date.now();
+  let line;
+  let final = true;
+  let status;
+
+  switch (action) {
+    case 'warn': {
+      const member = userId ? await interaction.guild.members.fetch(userId).catch(() => null) : null;
+      let dmSent = false;
+      if (member) {
+        const dmEmbed = new EmbedBuilder()
+          .setTitle('⚠️ Your message was flagged')
+          .setColor(0xffa500)
+          .addFields(
+            { name: 'Reason',       value: reason || 'Community guidelines', inline: false },
+            { name: 'Your message', value: content?.slice(0, 1000) || '(none)', inline: false },
+            { name: 'Next steps',   value: 'Please review our guidelines.', inline: false }
+          );
+        dmSent = await member.send({ embeds: [dmEmbed] }).then(() => true).catch(() => false);
+      }
+      await interaction.followUp({
+        content: dmSent ? `⚠️ Warned ${userField}.` : `⚠️ Could not DM ${userField || 'the user'} (DMs closed or user left).`,
+        flags: EPHEMERAL,
+      });
+      // A warning doesn't resolve the flag: keep the buttons, note who warned.
+      line = statusLine(dmSent ? '⚠️ Warned (still open)' : '⚠️ Warn attempted, DM failed (still open)', mod.id, now);
+      final = false;
+      status = 'warned';
+      break;
+    }
+    case 'ban': {
+      if (!userId) {
+        await interaction.followUp({ content: '❌ Unable to extract user ID.', flags: EPHEMERAL });
+        return;
+      }
+      const member = await interaction.guild.members.fetch(userId).catch(() => null);
+      if (!member) {
+        await interaction.followUp({ content: '❌ User not found in this guild.', flags: EPHEMERAL });
+        return;
+      }
+      if (!member.bannable) {
+        await interaction.followUp({ content: '❌ Cannot ban this user (check permissions/role hierarchy).', flags: EPHEMERAL });
+        return;
+      }
+      try {
+        await member.ban({ reason: `Scam/Spam auto-mod (by ${mod.tag})`.slice(0, 512) });
+      } catch (banErr) {
+        console.error('Failed to ban user:', banErr);
+        await interaction.followUp({ content: '❌ An error occurred while banning the user.', flags: EPHEMERAL });
+        return;
+      }
+      await interaction.followUp({ content: '🔨 Banned user.', flags: EPHEMERAL });
+      if (flag) {
+        flag.status = 'banned';
+        await redis.zRem('autoApproveQueue', messageId).catch(() => {});
+      }
+      status = 'banned';
+      line = statusLine(STATUS_LABELS.banned, mod.id, now);
+      break;
+    }
+    case 'allow': {
+      // The original message was already deleted and can't be restored, so
+      // this only records that the rule misfired.
+      await interaction.followUp({
+        content: '✅ Marked as a false positive. The original message stays deleted; use **Approve & Repost** if it should be visible again.',
+        flags: EPHEMERAL,
+      });
+      if (flag) flag.status = 'false_positive';
+      status = 'false_positive';
+      line = statusLine(STATUS_LABELS.false_positive, mod.id, now);
+      break;
+    }
+    case 'approve': {
+      await interaction.followUp({ content: '✅ Approved.', flags: EPHEMERAL });
+      if (flag) {
+        flag.status = 'approved';
+        await redis.zRem('autoApproveQueue', messageId).catch(() => {});
+      }
+      status = 'approved';
+      line = statusLine(STATUS_LABELS.approved, mod.id, now);
+      break;
+    }
+    case 'delete': {
+      if (flag) {
+        try {
+          const channel = await client.channels.fetch(flag.channelId).catch(() => null);
+          const msg = channel ? await channel.messages.fetch(flag.messageId).catch(() => null) : null;
+          if (msg) await msg.delete().catch(() => {});
+          flag.status = 'deleted';
+          await redis.zRem('autoApproveQueue', messageId).catch(() => {});
+        } catch (err) {
+          console.error('Delete action failed', err);
+        }
+      }
+      await interaction.followUp({ content: '🗑️ Message deleted.', flags: EPHEMERAL });
+      status = 'deleted';
+      line = statusLine(STATUS_LABELS.deleted, mod.id, now);
+      break;
+    }
+    default:
+      return;
+  }
+
+  if (flag && final) {
+    flag.handledBy = mod.id;
+    flag.handledAt = now;
+    await saveFlag(messageId, flag);
+  }
+
+  await updateAlert(interaction, embedData, line, { final, status });
+  await logAction(client, action, userField, mod, channelField, reason, content, embedData.footer?.text);
+}
+
+async function handleRepostModal(interaction, messageId) {
+  // Modals opened from a button can update that button's message.
+  const fromAlert = typeof interaction.isFromMessage === 'function' && interaction.isFromMessage();
+  if (fromAlert) await interaction.deferUpdate();
+  else await interaction.deferReply({ flags: EPHEMERAL });
+  const respond = content => (fromAlert
+    ? interaction.followUp({ content, flags: EPHEMERAL })
+    : interaction.editReply({ content }));
+
+  let flag = await redis.get(`flag:${messageId}`);
+  if (!flag) {
+    await respond('Flag record missing (it may have expired).');
+    return;
+  }
+  flag = JSON.parse(flag);
+  if (flag.status !== 'pending') {
+    await respond('Already processed.');
+    return;
+  }
+
+  const note = interaction.fields.getTextInputValue('note') || '';
+  let reposted = false;
+  try {
+    const channel = await interaction.client.channels.fetch(flag.channelId).catch(() => null);
+    const hook = await getOrCreateWebhook(channel);
+    if (hook) {
+      const msg = {
+        content: `✅ Approved post from <@${flag.authorId}>:\n${flag.content}\n\n— Approved by <@${interaction.user.id}>${note ? `: ${note}` : ''}`.slice(0, 2000),
+        allowedMentions: { users: [flag.authorId] },
+      };
+      if (flag.attachmentUrls && flag.attachmentUrls.length) {
+        msg.files = flag.attachmentUrls;
+      }
+      await hook.send(msg);
+      reposted = true;
+    }
+  } catch (err) {
+    console.error('Approve & Repost failed', err);
+  }
+
+  if (!reposted) {
+    await respond('❌ Could not repost the message (channel or webhook unavailable). The flag is still open.');
+    return;
+  }
+
+  const now = Date.now();
+  flag.status = 'approved';
+  flag.handledBy = interaction.user.id;
+  flag.handledAt = now;
+  await saveFlag(messageId, flag);
+  await redis.zRem('autoApproveQueue', messageId).catch(() => {});
+
+  await respond('Reposted.');
+  if (fromAlert) {
+    await updateAlert(
+      interaction,
+      interaction.message.embeds[0] || {},
+      statusLine('✅ Approved & reposted', interaction.user.id, now) + (note ? `\nNote: ${note}` : ''),
+      { status: 'approved' },
+    );
+  }
+  await logAction(interaction.client, 'approveRepost', `<@${flag.authorId}>`, interaction.user, `<#${flag.channelId}>`, 'approved', flag.content, `Rule IDs: ${(flag.ruleIds || []).join(',')}`);
+}
+
 module.exports = async function handleModerationInteractions(client, interaction) {
   try {
     if (interaction.isButton()) {
-      const [action, messageId] = interaction.customId.split('_');
-      const mod = interaction.user;
-
-      // load flag record
-      let flag = await redis.get(`flag:${messageId}`);
-      if (flag) flag = JSON.parse(flag); else flag = null;
-      if (flag && flag.status !== 'pending' && action !== 'warn' && action !== 'ban') {
-        await interaction.reply({ content: 'This flag has already been handled.', ephemeral: true });
-        return;
-      }
-
-      // grab embed context
-      const modAlert = interaction.message;
-      const embedData = modAlert.embeds[0] || {};
-      const userField    = embedData.fields?.find(f => f.name === 'User')?.value || '';
-      const channelField = embedData.fields?.find(f => f.name === 'Channel')?.value || '';
-      const reason       = embedData.fields?.find(f => f.name === 'Reason')?.value || '';
-      const content      = embedData.fields?.find(f => f.name === 'Content')?.value || '';
-
-      // extract user ID
-      const userIdMatch = /<@(\d+)>/.exec(userField || '');
-      const userId = userIdMatch ? userIdMatch[1] : null;
-
-      let resultText = '';
-
-      switch (action) {
-        case 'warn':
-          if (userId) {
-            const member = await interaction.guild.members.fetch(userId).catch(() => null);
-            if (member) {
-              const dmEmbed = new EmbedBuilder()
-                .setTitle('⚠️ Your message was flagged')
-                .setColor(0xffa500)
-                .addFields(
-                  { name: 'Reason',        value: reason,                   inline: false },
-                  { name: 'Your message',  value: content?.slice(0, 1000) || '', inline: false },
-                  { name: 'Next steps',    value: 'Please review our guidelines.', inline: false }
-                );
-              await member.send({ embeds: [dmEmbed] }).catch(() => {});
-            }
-          }
-          await interaction.reply({ content: `⚠️ Warned ${userField}.`, ephemeral: true });
-          resultText = `Warned ${userField}`;
-          break;
-        case 'ban':
-          if (!userId) {
-            await interaction.reply({ content: '❌ Unable to extract user ID.', ephemeral: true });
-            return;
-          }
-          {
-            const member = await interaction.guild.members.fetch(userId).catch(() => null);
-            if (!member) {
-              await interaction.reply({ content: '❌ User not found in this guild.', ephemeral: true });
-              return;
-            }
-            if (!member.bannable) {
-              await interaction.reply({ content: '❌ Cannot ban this user (check permissions/role hierarchy).', ephemeral: true });
-              return;
-            }
-            try {
-              await member.ban({ reason: 'Scam/Spam auto-mod' });
-            } catch (banErr) {
-              console.error('Failed to ban user:', banErr);
-              await interaction.reply({ content: '❌ An error occurred while banning the user.', ephemeral: true });
-              return;
-            }
-          }
-          await interaction.reply({ content: '🔨 Banned user.', ephemeral: true });
-          resultText = `Banned ${userField}`;
-          break;
-        case 'allow':
-          await interaction.reply({ content: '✅ Approved. Please ask the user to repost their message.', ephemeral: true });
-          resultText = `Allowed ${userField}`;
-          if (flag) {
-            flag.status = 'approved';
-            await redis.set(`flag:${messageId}`, JSON.stringify(flag));
-          }
-          break;
-        case 'approve':
-          await interaction.reply({ content: '✅ Approved.', ephemeral: true });
-          resultText = `Approved ${userField}`;
-          if (flag) {
-            flag.status = 'approved';
-            await redis.set(`flag:${messageId}`, JSON.stringify(flag));
-            await redis.zRem('autoApproveQueue', messageId).catch(() => {});
-          }
-          break;
-        case 'approveRepost':
-          // show modal
-          const modal = new ModalBuilder()
-            .setCustomId(`repostModal_${messageId}`)
-            .setTitle('Approve & Repost');
-          const note = new TextInputBuilder()
-            .setCustomId('note')
-            .setLabel('Moderator note (optional)')
-            .setStyle(TextInputStyle.Paragraph)
-            .setRequired(false)
-            .setMaxLength(500);
-          modal.addComponents(new ActionRowBuilder().addComponents(note));
-          await interaction.showModal(modal);
-          return;
-        case 'delete':
-          if (flag) {
-            try {
-              const channel = await client.channels.fetch(flag.channelId).catch(() => null);
-              if (channel) {
-                const msg = await channel.messages.fetch(flag.messageId).catch(() => null);
-                if (msg) await msg.delete().catch(() => {});
-              }
-              flag.status = 'deleted';
-              await redis.set(`flag:${messageId}`, JSON.stringify(flag));
-              await redis.zRem('autoApproveQueue', messageId).catch(() => {});
-            } catch (err) {
-              console.error('Delete action failed', err);
-            }
-          }
-          await interaction.reply({ content: '🗑️ Message deleted.', ephemeral: true });
-          resultText = `Deleted ${userField}`;
-          break;
-        default:
-          await interaction.reply({ content: '❗ Unknown action.', ephemeral: true });
-          return;
-      }
-
-      await logAction(client, action, userField, mod, channelField, reason, content, embedData.footer?.text);
-      await modAlert.delete().catch(() => {});
-    } else if (interaction.isModalSubmit()) {
-      const [prefix, messageId] = interaction.customId.split('_');
-      if (prefix !== 'repostModal') return;
-      let flag = await redis.get(`flag:${messageId}`);
-      if (!flag) {
-        await interaction.reply({ content: 'Flag record missing.', ephemeral: true });
-        return;
-      }
-      flag = JSON.parse(flag);
-      if (flag.status !== 'pending') {
-        await interaction.reply({ content: 'Already processed.', ephemeral: true });
-        return;
-      }
-      const note = interaction.fields.getTextInputValue('note') || '';
-      try {
-       const channel = await interaction.client.channels.fetch(flag.channelId).catch(() => null);
-       const hook = await getOrCreateWebhook(channel);
-        if (hook) {
-          const msg = {
-            content: `✅ Approved post from <@${flag.authorId}>:\n${flag.content}\n\n— Approved by <@${interaction.user.id}>${note ? `: ${note}` : ''}`,
-          };
-          if (flag.attachmentUrls && flag.attachmentUrls.length) {
-            msg.files = flag.attachmentUrls;
-          }
-          await hook.send(msg);
-        }
-        flag.status = 'approved';
-        await redis.set(`flag:${messageId}`, JSON.stringify(flag));
-        await redis.zRem('autoApproveQueue', messageId).catch(() => {});
-      } catch (err) {
-        console.error('Approve & Repost failed', err);
-      }
-      await interaction.reply({ content: 'Reposted.', ephemeral: true });
-      await logAction(interaction.client, 'approveRepost', `<@${flag.authorId}>`, interaction.user, `<#${flag.channelId}>`, 'approved', flag.content, `Rule IDs: ${flag.ruleIds.join(',')}`);
+      const match = MOD_BUTTON_RE.exec(interaction.customId);
+      if (!match) return;
+      await handleButton(client, interaction, match[1], match[2]);
     }
-  } catch (err) {
+    else if (interaction.isModalSubmit()) {
+      const match = MOD_MODAL_RE.exec(interaction.customId);
+      if (!match) return;
+      await handleRepostModal(interaction, match[1]);
+    }
+  }
+  catch (err) {
     console.error('Moderation action error:', err);
-    if (!interaction.replied) {
-      await interaction.reply({ content: '⚠️ An error occurred during moderation.', ephemeral: true });
-    }
+    const msg = { content: '⚠️ An error occurred during moderation.', flags: EPHEMERAL };
+    if (interaction.deferred || interaction.replied) await interaction.followUp(msg).catch(() => {});
+    else await interaction.reply(msg).catch(() => {});
   }
 };

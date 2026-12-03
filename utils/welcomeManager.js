@@ -10,8 +10,9 @@ const AI_ENDPOINT        = process.env.AI_WELCOME_ENDPOINT || 'http://localhost:
 const AI_MODEL           = process.env.testwelcomeModel;
 const WEBHOOK_ID         = process.env.webhookId_7;
 const WEBHOOK_TOKEN      = process.env.webhookToken_7;
-// Allow setting a custom timeout via env (ms), default to 1 hour
-const WELCOME_TIMEOUT_MS = parseInt(process.env.WELCOME_TIMEOUT_MS, 10) || 3600000;
+// Allow setting a custom timeout via env (ms). Default 90s: if the model can't
+// answer by then, post the fallback promptly instead of making the member wait.
+const WELCOME_TIMEOUT_MS = parseInt(process.env.WELCOME_TIMEOUT_MS, 10) || 90000;
 const MAX_GREETING_LENGTH = 1000;
 
 if (!AI_MODEL) {
@@ -26,7 +27,9 @@ async function sendWelcome(member) {
   // Build AI prompt
   const messagesPayload = [{
     role:    'user',
-    content: 'Welcome a new member! Remember to keep your message short but informative and invite them to introduce themselves.'
+    content: `Welcome a new member named ${member.displayName || member.user?.username || 'friend'}! `
+      + 'Remember to keep your message short but informative and invite them to introduce themselves. '
+      + 'Do not mention or tag anyone.'
   }];
 
   const data = { model: AI_MODEL, messages: messagesPayload, stream: false };
@@ -105,12 +108,21 @@ async function processPendingWelcomes(client) {
     if (!guild) continue;
 
     let member;
-    try { member = await guild.members.fetch(info.memberId); } catch { continue; }
+    try { member = await guild.members.fetch(info.memberId); }
+    catch {
+      // Member left before finishing onboarding: drop the entry.
+      await redis.lRem('pending_welcome', 1, item);
+      continue;
+    }
 
     if (member.roles.cache.size <= 1) continue;
 
+    // Claim the entry before the (slow) AI call so a concurrent run triggered
+    // by another member's role change can't welcome the same person twice.
+    const claimed = await redis.lRem('pending_welcome', 1, item);
+    if (!claimed) continue;
+
     await sendWelcome(member);
-    await redis.lRem('pending_welcome', 1, item);
   }
 }
 
