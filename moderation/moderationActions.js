@@ -30,6 +30,7 @@ const ACTION_LABELS = {
   delete:        'DELETE',
 };
 const STATUS_LABELS = {
+  warned:          '⚠️ Warned',
   approved:        '✅ Approved',
   false_positive:  '✅ Marked false positive (original stays deleted)',
   deleted:         '🗑️ Deleted',
@@ -125,7 +126,9 @@ async function handleButton(client, interaction, action, messageId) {
   const content      = field('Content');
   const userId = /<@(\d+)>/.exec(userField)?.[1] || flag?.authorId || null;
 
-  if (flag && flag.status !== 'pending' && action !== 'warn' && action !== 'ban') {
+  // Every action resolves the flag, so once handled, all buttons are refused
+  // (this also covers alerts posted before buttons were removed on resolve).
+  if (flag && flag.status !== 'pending') {
     await interaction.followUp({ content: 'This flag has already been handled.', flags: EPHEMERAL });
     const label = STATUS_LABELS[flag.status] || `Handled (${flag.status})`;
     await updateAlert(interaction, embedData, statusLine(label, flag.handledBy, flag.handledAt), { status: flag.status });
@@ -156,9 +159,13 @@ async function handleButton(client, interaction, action, messageId) {
         content: dmSent ? `⚠️ Warned ${userField}.` : `⚠️ Could not DM ${userField || 'the user'} (DMs closed or user left).`,
         flags: EPHEMERAL,
       });
-      // A warning doesn't resolve the flag: keep the buttons, note who warned.
-      line = statusLine(dmSent ? '⚠️ Warned (still open)' : '⚠️ Warn attempted, DM failed (still open)', mod.id, now);
-      final = false;
+      // Warning resolves the flag (the message is already deleted for hard
+      // flags); escalate to a ban in Discord directly if needed.
+      if (flag) {
+        flag.status = 'warned';
+        await redis.zRem('autoApproveQueue', messageId).catch(() => {});
+      }
+      line = statusLine(dmSent ? STATUS_LABELS.warned : '⚠️ Warned (DM failed: DMs closed or user left)', mod.id, now);
       status = 'warned';
       break;
     }
