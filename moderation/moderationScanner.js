@@ -214,15 +214,22 @@ module.exports = async function handleMessageModeration(client, message) {
     row.addComponents(new ButtonBuilder().setCustomId(`warn_${message.id}`).setLabel('⚠️ Warn').setStyle(ButtonStyle.Primary));
     row.addComponents(new ButtonBuilder().setCustomId(`ban_${message.id}`).setLabel('🔨 Ban').setStyle(ButtonStyle.Danger));
     if (deleteMessage) {
-      row.addComponents(new ButtonBuilder().setCustomId(`allow_${message.id}`).setLabel('✅ Allow').setStyle(ButtonStyle.Success));
-      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('Approve & Repost').setStyle(ButtonStyle.Secondary));
+      // Hidden (deleted) message: approving means putting it back, so the
+      // only approve option is to repost it.
+      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('✅ Approve & Repost').setStyle(ButtonStyle.Success));
     } else {
+      // Message is still visible: no repost (it would duplicate the original).
       row.addComponents(new ButtonBuilder().setCustomId(`delete_${message.id}`).setLabel('🗑️ Delete').setStyle(ButtonStyle.Danger));
-      row.addComponents(new ButtonBuilder().setCustomId(`approve_${message.id}`).setLabel('Approve').setStyle(ButtonStyle.Success));
-      row.addComponents(new ButtonBuilder().setCustomId(`approveRepost_${message.id}`).setLabel('Approve & Repost').setStyle(ButtonStyle.Secondary));
+      row.addComponents(new ButtonBuilder().setCustomId(`approve_${message.id}`).setLabel('✅ Approve').setStyle(ButtonStyle.Success));
     }
 
-    await hook.send({ embeds: [embed], components: [row] });
+    const alert = await hook.send({ embeds: [embed], components: [row] });
+    // Remember where the alert lives so background jobs (auto-approve) can mark it resolved.
+    if (alert?.id) {
+      record.alertChannelId = modChannel.id;
+      record.alertMessageId = alert.id;
+      await redis.set(`flag:${message.id}`, JSON.stringify(record), { EX: FLAG_RECORD_TTL_SECONDS });
+    }
   } catch (err) {
     console.error('Error sending mod alert via webhook:', err);
   }

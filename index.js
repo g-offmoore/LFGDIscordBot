@@ -55,6 +55,7 @@ app.use(express.json());
 
 // In-memory global events storage
 const globalEvents = [];
+const MAX_GLOBAL_EVENTS = 500;
 
 // POST endpoint to receive events from the bot
 app.post('/global-events', (req, res) => {
@@ -67,6 +68,8 @@ app.post('/global-events', (req, res) => {
 		}
 
 		globalEvents.push({ content, author, timestamp });
+		// Keep memory bounded; only the most recent events are useful.
+		if (globalEvents.length > MAX_GLOBAL_EVENTS) globalEvents.shift();
 		console.log(`Global Event: ${content} by ${author} at ${timestamp}`);
 		return res.json({ message: 'Event recorded.' });
 	}
@@ -82,6 +85,9 @@ app.get('/global-events', (req, res) => {
 });
 
 // Start the server
-app.listen(PORT, () => {
-	console.log(`Global Events server running on http://localhost:${PORT}`);
+// Bind to loopback by default: the endpoints are unauthenticated, so they must
+// not be reachable from the LAN or tailnet. Set HOST=0.0.0.0 to expose them.
+const HOST = process.env.HOST || '127.0.0.1';
+app.listen(PORT, HOST, () => {
+	console.log(`Global Events server running on http://${HOST}:${PORT}`);
 });
