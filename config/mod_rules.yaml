@@ -64,7 +64,9 @@ rules:
     reason: "Scam urgency phrase (paired with call-to-action)"
 
   - id: scam_dm_interest
-    pattern: "(free|giving away|just upgraded|my old one).*dm.*(interested|details)"
+    # "feel free to DM me if interested" is ordinary LFG wording, so that "free" does not count,
+    # and "dm" must be "dm me" so "our DM" (dungeon master) does not count.
+    pattern: '(?:(?<!feel\s)\bfree\b|giving away|just upgraded|my old one).*\bdm\s*me\b.*(?:interested|details)'
     action: flag_and_hide
     reason: "Scam DM bait"
 
@@ -291,6 +293,24 @@ rules:
     pattern: "scan this qr"
     action: flag_and_hide
     reason: "QR scam"
+
+  # 🎨 Commission Solicitation Spam
+  # The word "commission" alone never matches. Both rules need a first-person offer
+  # ("my commissions are open", "commission slots", "I'm taking commissions",
+  # "looking for new clients") plus a sales hook (DM me, portfolio, discounts,
+  # slots, budgets, freelance). Only the hardship-appeal variant is hidden;
+  # a plain offer is a soft flag that mods review and that auto-approves.
+  - id: ad_commission_hardship_appeal
+    pattern: '(?=[\s\S]*(?:\bcommissions?\b[^.!?\n]{0,30}\b(?:are|is)\s+(?:currently\s+|now\s+|officially\s+)?open\b|\bcommission\s+slots?\b|\b(?:opened|opening)\b[^.!?\n]{0,30}\bcommissions?\b|\b(?:i[’'']?m|i\s+am|we[’'']?re)\s+(?:now\s+|currently\s+|still\s+)?(?:taking|accepting|open\s+for)\s+(?:\w+\s+){0,2}commissions?\b|\blooking\s+for\s+(?:a\s+few\s+|some\s+)?new\s+clients\b))(?=[\s\S]*(?:\bemergency\s+commissions?\b|\bbills?\b|\bliving\s+expenses\b|\bcover\s+(?:my\s+|some\s+)?(?:rent|expenses|costs)\b|\bstruggling\b|\bdifficult\s+(?:time|situation)\b|\bhard\s+time\b|\bfor\s+my\s+family\b|\bsupport\s+(?:would|will)\s+(?:genuinely\s+|really\s+)?(?:help|mean)\b|\bshar(?:e|ing)\s+(?:this|my)\s+post\b|\bwould\s+mean\s+(?:a\s+lot|so\s+much|the\s+world|more)\b|\bnot\s+a\s+scammer\b|(?:apologi[sz]e|sorry)[^.!?]{0,80}\b(?:self[\s-]?promo(?:tion)?|advertis\w*)))(?=[\s\S]*(?:\b(?:dm|pm|message|inbox)\s+me\b|\bportfolio\b|\bdiscounts?\b|\bfreelance\b|\bslots?\b|\bbudgets?\b|\bbookings?\b))[\s\S]*'
+    action: flag_and_hide
+    priority: primary
+    reason: "Commission ad with hardship/sympathy appeal (copy-paste spam pattern)"
+
+  - id: ad_commission_offer
+    pattern: '(?=[\s\S]*(?:\bcommissions?\b[^.!?\n]{0,30}\b(?:are|is)\s+(?:currently\s+|now\s+|officially\s+)?open\b|\bcommission\s+slots?\b|\b(?:opened|opening)\b[^.!?\n]{0,30}\bcommissions?\b|\b(?:i[’'']?m|i\s+am|we[’'']?re)\s+(?:now\s+|currently\s+|still\s+)?(?:taking|accepting|open\s+for)\s+(?:\w+\s+){0,2}commissions?\b|\blooking\s+for\s+(?:a\s+few\s+|some\s+)?new\s+clients\b))(?=[\s\S]*(?:\b(?:dm|pm|message|inbox)\s+me\b|\bportfolio\b|\bdiscounts?\b|\bfreelance\b|\bslots?\b|\bbudgets?\b|\bbookings?\b))[\s\S]*'
+    action: flag_and_hide
+    priority: secondary
+    reason: "Commission self-promotion (review: allowed if from a regular member)"
 
   # 👥 Mention Bait / Spam Tactics
   - id: scam_everyone_free
