@@ -93,14 +93,23 @@ function getPythonScriptPath() {
         return path.join(__dirname, '..', '..', 'utils', 'langchainPythonRAG.py');
 }
 
+// The RAG script runs in the repo's own venv (see requirements.txt) so it never
+// shares packages with the system Python. RAG_PYTHON overrides the interpreter.
+function getPythonBin() {
+	if (process.env.RAG_PYTHON) return process.env.RAG_PYTHON;
+	const venvPython = path.join(__dirname, '..', '..', '.venv', 'bin', 'python');
+	return fs.existsSync(venvPython) ? venvPython : 'python3';
+}
+
 // askQuestion uses that helper
 function askQuestion(question) {
         const pythonScriptPath = getPythonScriptPath();
 
         return new Promise((resolve, reject) => {
-                execFile('python3', [pythonScriptPath, question], (error, stdout, stderr) => {
-                        if (error) return reject(error);
-                        if (stderr) return reject(new Error(stderr));
+                const opts = { timeout: 60_000, maxBuffer: 4 * 1024 * 1024 };
+                execFile(getPythonBin(), [pythonScriptPath, question], opts, (error, stdout, stderr) => {
+                        if (error) return reject(new Error(`RAG script failed: ${stderr || error.message}`));
+                        if (stderr) logger.debug(`RAG script stderr: ${stderr}`);
 
 			try {
 				const results = JSON.parse(stdout);
@@ -154,7 +163,10 @@ module.exports = async (message, client) => {
 		);
 
 		if (!isWelcome) {
-			const result = await askQuestion(question);
+			const result = await askQuestion(question).catch(err => {
+				logger.warn(`Lore lookup failed, answering without it: ${err.message}`);
+				return [{ text: 'no lore found' }];
+			});
 
 			if (result.length === 1 && result[0].text === 'no lore found') {
 				newMessage = {

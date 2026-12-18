@@ -1,4 +1,8 @@
-# Runtime dependencies for utils/langchainPythonRAG.py.
-# Keep this to direct app dependencies; pip resolves transitive packages.
-qdrant-client==1.16.1
+# Runtime dependencies for utils/langchainPythonRAG.py (lore search).
+# Install into the repo's own venv, never the system or ~/.local Python:
+#   python3 -m venv .venv
+#   .venv/bin/pip install torch --index-url https://download.pytorch.org/whl/cpu
+#   .venv/bin/pip install -r requirements.txt
+# freeAI.js uses .venv/bin/python automatically (override with RAG_PYTHON).
+# Qdrant is queried over its REST API with the standard library: no client needed.
 sentence-transformers==5.6.0
