@@ -1,4 +1,4 @@
 # Runtime dependencies for utils/langchainPythonRAG.py.
 # Keep this to direct app dependencies; pip resolves transitive packages.
 qdrant-client==1.16.1
-sentence-transformers==5.1.2
+sentence-transformers==5.6.0
