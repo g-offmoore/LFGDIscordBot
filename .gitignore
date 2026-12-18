@@ -15,3 +15,6 @@ LFGBOT
 last-good-commit.txt
 bfg-*.jar
 ..bfg-report/
+
+# Python venv for utils/langchainPythonRAG.py
+.venv/

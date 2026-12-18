@@ -1,58 +1,75 @@
+"""Semantic search over the LFGCollect Qdrant collection.
+
+Usage: python langchainPythonRAG.py "<question>"
+
+Prints a JSON array to stdout: [{"text": ..., "score": ...}, ...], or
+[{"text": "no lore found"}] when nothing scores above RAG_MIN_SCORE.
+Exits non-zero (with the reason on stderr) on any error.
+
+Runs from the repo's own venv (see requirements.txt), so it never shares
+packages with the system or ~/.local Python.
+"""
 import os
-import sys
+
+# Keep stdout/stderr clean: freeAI.js parses stdout as JSON.
+os.environ.setdefault("HF_HUB_DISABLE_PROGRESS_BARS", "1")
+os.environ.setdefault("HF_HUB_VERBOSITY", "error")
+os.environ.setdefault("TRANSFORMERS_VERBOSITY", "error")
+os.environ.setdefault("TQDM_DISABLE", "1")
+
 import json
-import logging
-from sentence_transformers import SentenceTransformer
-from qdrant_client import QdrantClient
+import sys
+import urllib.request
+import warnings
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
+warnings.filterwarnings("ignore")
 
-# Initialize Qdrant client with environment variables
-qdrant_host = os.environ.get("QDRANT_HOST")
-qdrant_port = int(os.environ.get("QDRANT_PORT", 6333))  # Default port if not provided
-collection_name = "LFGCollect"
+from sentence_transformers import SentenceTransformer  # noqa: E402
 
-# Initialize the Sentence Transformer model
-model = SentenceTransformer("all-MiniLM-L6-v2")
+QDRANT_HOST = (os.environ.get("QDRANT_HOST") or "localhost").strip()
+QDRANT_PORT = int((os.environ.get("QDRANT_PORT") or "6333").strip())
+COLLECTION = "LFGCollect"
+# Must match the model the collection was built with (768-dim vectors).
+EMBED_MODEL = "sentence-transformers/all-mpnet-base-v2"
+MIN_SCORE = float(os.environ.get("RAG_MIN_SCORE", "0.3"))
+LIMIT = 5
+NO_LORE = [{"text": "no lore found"}]
 
-# Initialize Qdrant client
-qdrant_client = QdrantClient(host=qdrant_host, port=qdrant_port)
 
-def semantic_search(query: str, limit: int = 5):
-    try: 
-        query_embedding = model.encode([query], show_progress_bar=False)[0]
-        search_results = qdrant_client.search(
-            collection_name=collection_name,
-            query_vector=query_embedding.tolist(),
-            limit=limit,
-            score_threshold=0.0,  # Adjust based on your needs
-        )
-        return search_results
-    except Exception as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return []
+def semantic_search(query: str):
+    model = SentenceTransformer(EMBED_MODEL, trust_remote_code=False)
+    vector = model.encode(query, show_progress_bar=False).tolist()
 
-def format_result(scored_point):
-    payload = scored_point.payload
-    score = scored_point.score
-    if 'text' in payload and isinstance(payload['text'], str):
-        formatted_text = payload['text']  # Truncate to first 200 characters if necessary
-    else:
-        formatted_text = "Invalid payload structure or type"
-    formatted = f"Tome: {formatted_text})"
-    return formatted
+    # Qdrant's REST search endpoint: works on the 1.8 server we run and on newer ones,
+    # without pinning a qdrant-client version to a server version.
+    body = json.dumps({
+        "vector": vector,
+        "limit": LIMIT,
+        "with_payload": True,
+        "score_threshold": MIN_SCORE,
+    }).encode()
+    req = urllib.request.Request(
+        f"http://{QDRANT_HOST}:{QDRANT_PORT}/collections/{COLLECTION}/points/search",
+        data=body,
+        headers={"Content-Type": "application/json"},
+    )
+    with urllib.request.urlopen(req, timeout=15) as resp:
+        return json.load(resp)["result"]
+
+
+def main():
+    if len(sys.argv) < 2 or not sys.argv[1].strip():
+        print('Usage: python langchainPythonRAG.py "<question>"', file=sys.stderr)
+        sys.exit(2)
+
+    results = []
+    for point in semantic_search(sys.argv[1]):
+        text = (point.get("payload") or {}).get("text")
+        if isinstance(text, str) and text.strip():
+            results.append({"text": text, "score": round(point["score"], 3)})
+
+    print(json.dumps(results or NO_LORE))
+
 
 if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        logger.error("No query provided. Usage: python script.py '<query>'")
-        sys.exit(1)
-
-    query = sys.argv[1]
-    results = semantic_search(query)
-    # Log the raw results to stderr for debugging
-    # print(f"Raw search results: {results}", file=sys.stderr)
-    
-    formatted_results = [format_result(point) for point in results]
-    # Output the final results as JSON to stdout
-    print(json.dumps(formatted_results))
+    main()
