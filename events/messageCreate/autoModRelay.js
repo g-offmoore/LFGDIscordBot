@@ -1,6 +1,7 @@
-const { WebhookClient } = require('discord.js');
+const { PermissionFlagsBits } = require('discord.js');
 const path = require('node:path');
 const fs = require('fs');
+const { isFlagged } = require('../../moderation/moderationScanner');
 
 const WEBHOOK_NAME = 'ModBotRelay';
 const AVATAR_PATH = path.join(__dirname, '../../assets/modbot_avatar.png');
@@ -20,6 +21,18 @@ module.exports = async message => {
 
   const relayContent = message.content.replace(prefixRegex, '').trim();
   if (!relayContent) return;
+
+  // Relayed text is posted as the bot, so only moderators may use this.
+  // Anyone else's message is left alone as an ordinary message.
+  const canRelay = message.member
+    ?.permissionsIn(message.channel)
+    .has(PermissionFlagsBits.ManageMessages);
+  if (!canRelay) return;
+
+  // The scanner runs separately and does not stop this handler, so check here
+  // too. The text is also checked without the prefix, for rules anchored to
+  // the start of a message.
+  if (isFlagged(message.member, message.content) || isFlagged(message.member, relayContent)) return;
 
   try {
     await message.delete();
@@ -42,7 +55,11 @@ module.exports = async message => {
 
     if (avatarBuffer) await hook.edit({ avatar: avatarBuffer }).catch(() => {});
 
-    await hook.send({ content: relayContent });
+    await hook.send({ content: relayContent, allowedMentions: { parse: [] } });
+    // The original is deleted, so this is the only record of who wrote it.
+    console.log(
+      `Auto-Mod relay by ${message.author.tag} (${message.author.id}) in channel ${message.channel.id}: ${JSON.stringify(relayContent)}`
+    );
   } catch (err) {
     console.error('Failed to relay Auto-Mod message:', err);
   }
