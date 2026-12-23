@@ -123,14 +123,22 @@ async function applyAutoBan(client, message, matches, record) {
   await sendAutoBanAudit(client, message, matches, record, outcome);
 }
 
+function matchRules(content) {
+  return compiledRules.filter(r => r.regex.test(content));
+}
+
+function isWhitelisted(member) {
+  return Boolean(member?.roles.cache.has(WHITELIST_ROLE_ID));
+}
+
 module.exports = async function handleMessageModeration(client, message) {
   if (message.author.bot || !message.guild) return;
   const content = message.content;
-  const matches = compiledRules.filter(r => r.regex.test(content));
+  const matches = matchRules(content);
   if (!matches.length) return;
 
   // Skip auto moderation for whitelisted role, but notify admins
-  if (message.member?.roles.cache.has(WHITELIST_ROLE_ID)) {
+  if (isWhitelisted(message.member)) {
     const adminIds = (process.env.ADMIN_NOTIFY_USER_IDS || '').split(',').filter(Boolean);
     if (adminIds.length) {
       const notifyEmbed = new EmbedBuilder()
@@ -261,3 +269,7 @@ module.exports = async function handleMessageModeration(client, message) {
     }
   }
 };
+
+// True when moderation would act on this content from this member.
+module.exports.isFlagged = (member, content) =>
+  !isWhitelisted(member) && matchRules(content).length > 0;
