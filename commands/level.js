@@ -20,7 +20,7 @@ module.exports = {
 			// Respond with level information
 			await interaction.reply({
 				content: `Hey ${targetUser}!\nThis month we will be at the following levels:
-                \n\t_**Normal players**_ (Thursday, & Saturday players who have NOT completed the tower of trials):\n\t\tLevel: ${normieLevel}
+                \n\t_**Normal players:**_\n\t\tLevel: ${normieLevel}
                 \n\t_**Heroic & Afterdark players:**_\n\t\tLevel: ${heroicLevel}
                 \n\t_**Femme nights:**_\n\t\tPlease reach out to your DMs in <#1202722317059493938> as they use a special leveling system!`,
 			});
